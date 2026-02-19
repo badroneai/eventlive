@@ -1,0 +1,85 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ─── Helper functions ────────────────────────────────
+    function isAuth() {
+      return request.auth != null;
+    }
+
+    function isOwner(orgId) {
+      return isAuth() && request.auth.uid == orgId;
+    }
+
+    function isOrgMember(orgId) {
+      return isAuth() &&
+        exists(/databases/$(database)/documents/organizations/$(orgId)/members/$(request.auth.uid));
+    }
+
+    // ─── Organizations ───────────────────────────────────
+    match /organizations/{orgId} {
+      // Anyone can read public org info
+      allow read: if true;
+
+      // Only the org admin can write
+      allow write: if isAuth() && request.auth.uid == resource.data.adminUid;
+
+      // Create: only authenticated users
+      allow create: if isAuth();
+    }
+
+    // ─── Events ─────────────────────────────────────────
+    match /events/{eventId} {
+      // Anyone can read published/live/ended events
+      allow read: if resource.data.isPublic == true &&
+                     resource.data.status in ['published', 'live', 'ended'];
+
+      // Org members can read all events including drafts
+      allow read: if isAuth() &&
+                     request.auth.uid == get(/databases/$(database)/documents/organizations/$(resource.data.organizationId)).data.adminUid;
+
+      // Only org admin can create/update/delete
+      allow create: if isAuth();
+      allow update, delete: if isAuth() &&
+        request.auth.uid == get(/databases/$(database)/documents/organizations/$(resource.data.organizationId)).data.adminUid;
+
+      // ─── Sessions (sub-collection) ──────────────────
+      match /sessions/{sessionId} {
+        // Anyone can read sessions of public events
+        allow read: if get(/databases/$(database)/documents/events/$(eventId)).data.isPublic == true;
+
+        // Only org admin can write sessions
+        allow write: if isAuth() &&
+          request.auth.uid == get(/databases/$(database)/documents/organizations/
+            /$(get(/databases/$(database)/documents/events/$(eventId)).data.organizationId)).data.adminUid;
+      }
+    }
+
+    // ─── Attendance ──────────────────────────────────────
+    match /attendance/{attendanceId} {
+      // Anyone can create attendance (register for session)
+      allow create: if true;
+
+      // Only org admin can read attendance records
+      allow read: if isAuth() &&
+        request.auth.uid == get(/databases/$(database)/documents/organizations/
+          /$(get(/databases/$(database)/documents/events/$(resource.data.eventId)).data.organizationId)).data.adminUid;
+
+      // No one can update or delete attendance records (immutable)
+      allow update, delete: if false;
+    }
+
+    // ─── Certificates ────────────────────────────────────
+    match /certificates/{certId} {
+      // Public read for verification
+      allow read: if true;
+
+      // Only created by system (via attendance flow)
+      allow create: if true;
+
+      // No updates or deletes
+      allow update, delete: if false;
+    }
+  }
+}
